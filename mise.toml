@@ -6,10 +6,10 @@ node = "26.13.1"
 gotestsum = "1.13.0"
 
 # Internal
-"github:project-init/devex" = "v0.25.1"
+"github:project-init/devex" = "v0.26.0"
 
 # Markdown
-oxfmt = "0.79.0"
+oxfmt = "0.80.0"
 
 [settings]
 experimental = true
