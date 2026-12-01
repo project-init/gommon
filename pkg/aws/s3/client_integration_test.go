@@ -60,6 +60,26 @@ func TestListEmptyPageIsSuccess(t *testing.T) {
 	assert.Empty(t, page.NextContinuationToken)
 }
 
+func TestListReturnsETagsThatMatchPutAndHead(t *testing.T) {
+	client, ctx := localClient(t)
+
+	key := "list-etag/" + uuid.NewString()
+	written := put(t, ctx, client, key, []byte("record"))
+
+	var listed ObjectInfo
+	for _, object := range listAll(t, ctx, client, key) {
+		if object.Key == key {
+			listed = object
+		}
+	}
+	require.Equal(t, key, listed.Key)
+	assert.Equal(t, written.ETag, listed.ETag)
+
+	head, err := client.Head(ctx, key)
+	require.NoError(t, err)
+	assert.Equal(t, head.ETag, listed.ETag)
+}
+
 func TestListWholeBucketIncludesObjectsOutsideThePrefix(t *testing.T) {
 	client, ctx := localClient(t)
 

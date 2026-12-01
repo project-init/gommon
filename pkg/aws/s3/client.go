@@ -25,11 +25,13 @@ const (
 	defaultMaxRetryAttempts = 3
 )
 
-// ObjectInfo is one key returned by List.
+// ObjectInfo is one key returned by List. ETag has the same quoted form as GetResult.ETag, so it can
+// be compared with the ETag Get or Head returns for the same object.
 type ObjectInfo struct {
 	Key          string
 	Size         int64
 	LastModified time.Time
+	ETag         string
 }
 
 // ListResult is one page of objects. NextContinuationToken is empty on the last page.
@@ -424,6 +426,7 @@ func (c *Client) List(ctx context.Context, prefix, continuationToken string) (*L
 			Key:          aws.ToString(item.Key),
 			Size:         aws.ToInt64(item.Size),
 			LastModified: aws.ToTime(item.LastModified),
+			ETag:         aws.ToString(item.ETag),
 		})
 	}
 
