@@ -1,0 +1,5 @@
+{
+  "message": "The alert_number is not valid",
+  "documentation_url": "https://docs.github.com/rest/code-scanning/code-scanning#get-the-status-of-an-autofix-for-a-code-scanning-alert",
+  "status": "400"
+}

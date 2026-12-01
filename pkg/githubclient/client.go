@@ -20,6 +20,10 @@ var ErrAuthUnavailable = errors.New("github auth unavailable")
 // ErrAuthTimedOut is returned when `gh auth token` does not finish within ghAuthTimeout.
 var ErrAuthTimedOut = errors.New("github auth timed out")
 
+// ErrRateLimited is returned by a client built with FailOnRateLimit when GitHub answers with a
+// rate limit. The error also wraps errors.ErrTooManyRequests.
+var ErrRateLimited = errors.New("github rate limited")
+
 // ghAuthTimeout bounds `gh auth token`. A keychain prompt that never returns
 // would otherwise hold the caller indefinitely.
 var ghAuthTimeout = 15 * time.Second
@@ -33,10 +37,38 @@ var ghAuthTimeout = 15 * time.Second
 // Either of those waits is capped at one hour. While a request waits out a Retry-After, every
 // other request through the client waits with it. Otherwise a spent primary limit, marked by
 // X-RateLimit-Remaining 0, or a 5xx holds only its own request, and a secondary rate limit or a
-// 429 holds every request.
+// 429 holds every request. FailOnRateLimit replaces the rate limit waits with an error.
 // A client timeout returns an error that wraps errors.ErrTimeout and does not include the request URL.
-func New(token string, baseURL string) (*gh.Client, error) {
-	return newClient(token, baseURL, nil)
+func New(token string, baseURL string, opts ...Option) (*gh.Client, error) {
+	return newClient(token, baseURL, collect(opts).transport())
+}
+
+// Option configures a client from New, NewApp, or NewInstallation.
+type Option func(*options)
+
+type options struct {
+	failOnRateLimit bool
+}
+
+func (o options) transport() *retryTransport {
+	return &retryTransport{failFast: o.failOnRateLimit}
+}
+
+func collect(opts []Option) options {
+	var settings options
+	for _, opt := range opts {
+		opt(&settings)
+	}
+	return settings
+}
+
+// FailOnRateLimit makes a rate limit return an error wrapping ErrRateLimited at once, instead of
+// waiting it out and retrying. A rate limit is a primary or secondary limit, a 429, or a 403 or
+// 5xx that carries a Retry-After. Other requests through the client are not held. A 5xx
+// without a Retry-After is still retried with the backoff New describes. Use it where a later run
+// can pick the work up, such as a cron job.
+func FailOnRateLimit() Option {
+	return func(o *options) { o.failOnRateLimit = true }
 }
 
 func newClient(token, baseURL string, transport *retryTransport) (*gh.Client, error) {
@@ -49,9 +81,14 @@ func newClient(token, baseURL string, transport *retryTransport) (*gh.Client, er
 	if transport.sleep == nil {
 		transport.sleep = sleepCtx
 	}
-	transport.token = token
+	if token != "" {
+		transport.token = func(context.Context) (string, error) { return token, nil }
+	}
 
 	client := gh.NewClient(&http.Client{Transport: transport})
+	// go-github would otherwise remember a spent primary limit and refuse later requests itself,
+	// without the transport's wait or ErrRateLimited.
+	client.DisableRateLimitCheck = true
 	if err := applyBaseURL(client, baseURL); err != nil {
 		return nil, err
 	}
