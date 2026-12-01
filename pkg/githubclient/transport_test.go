@@ -3,6 +3,7 @@ package githubclient
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -687,5 +688,209 @@ func TestRoundTripReportsA429BodyItCannotRead(t *testing.T) {
 	if response, err := transport.RoundTrip(req); err == nil {
 		_ = response.Body.Close()
 		t.Error("RoundTrip(unreplayable) = nil error, want the failed read reported")
+	}
+}
+
+func TestFailOnRateLimitReturnsErrRateLimited(t *testing.T) {
+	limits := map[string]func(http.ResponseWriter){
+		"primary": func(w http.ResponseWriter) {
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(30*time.Minute).Unix(), 10))
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, primaryLimitBody)
+		},
+		// A local clock running ahead. No body: primaryLimitBody's abuse URL would mark it secondary.
+		"primary past its reset": func(w http.ResponseWriter) {
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", "7")
+			w.WriteHeader(http.StatusForbidden)
+		},
+		"secondary": func(w http.ResponseWriter) {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, secondaryLimitBody)
+		},
+		"429 alone": func(w http.ResponseWriter) {
+			w.WriteHeader(http.StatusTooManyRequests)
+		},
+		"429 with Retry-After": func(w http.ResponseWriter) {
+			w.Header().Set("Retry-After", "60")
+			w.WriteHeader(http.StatusTooManyRequests)
+		},
+	}
+	for name, limit := range limits {
+		t.Run(name, func(t *testing.T) {
+			calls := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				calls++
+				if calls == 1 {
+					limit(w)
+					return
+				}
+				_, _ = io.WriteString(w, `{"login":"octocat"}`)
+			}))
+			t.Cleanup(server.Close)
+			var slept []time.Duration
+			client, err := newClient("token", server.URL, &retryTransport{failFast: true, sleep: func(_ context.Context, d time.Duration) error {
+				slept = append(slept, d)
+				return nil
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if _, _, err := client.Users.Get(context.Background(), ""); !errors.Is(err, ErrRateLimited) {
+				t.Fatalf("Users.Get error = %v, want ErrRateLimited", err)
+			}
+			// The next request goes out at once: a fail-fast client holds nobody.
+			if _, _, err := client.Users.Get(context.Background(), ""); err != nil {
+				t.Fatal(err)
+			}
+			if calls != 2 || len(slept) != 0 {
+				t.Errorf("calls = %d, waits = %v; want one call each and no wait", calls, slept)
+			}
+		})
+	}
+}
+
+func TestFailOnRateLimitStillRetriesAServerError(t *testing.T) {
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		if calls == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = io.WriteString(w, `{"login":"octocat"}`)
+	}))
+	t.Cleanup(server.Close)
+	var slept []time.Duration
+	client, err := newClient("token", server.URL, &retryTransport{failFast: true, sleep: func(_ context.Context, d time.Duration) error {
+		slept = append(slept, d)
+		return nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := client.Users.Get(context.Background(), ""); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 || !reflect.DeepEqual(slept, []time.Duration{time.Second}) {
+		t.Errorf("calls = %d, waits = %v; want the 503 retried after 1s", calls, slept)
+	}
+}
+
+func TestFailOnRateLimitSkipsAServerErrorsRequestedWait(t *testing.T) {
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		if calls == 1 {
+			w.Header().Set("Retry-After", "3600")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = io.WriteString(w, `{"login":"octocat"}`)
+	}))
+	t.Cleanup(server.Close)
+	var slept []time.Duration
+	client, err := newClient("token", server.URL, &retryTransport{failFast: true, sleep: func(_ context.Context, d time.Duration) error {
+		slept = append(slept, d)
+		return nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := client.Users.Get(context.Background(), ""); !errors.Is(err, ErrRateLimited) || !strings.Contains(err.Error(), "1h0m0s") {
+		t.Fatalf("Users.Get error = %v, want ErrRateLimited naming the 1h wait", err)
+	}
+	// The next request goes out at once: the 503's Retry-After held nobody.
+	if _, _, err := client.Users.Get(context.Background(), ""); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 || len(slept) != 0 {
+		t.Errorf("calls = %d, waits = %v; want one call each and no wait", calls, slept)
+	}
+}
+
+func TestNewFailOnRateLimit(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "3600")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	t.Cleanup(server.Close)
+
+	client, err := New("token", server.URL, FailOnRateLimit())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second) // ends a wait FailOnRateLimit should skip
+	defer cancel()
+	_, _, err = client.Users.Get(ctx, "")
+	if !errors.Is(err, ErrRateLimited) || !errors.Is(err, gerror.ErrTooManyRequests) || !strings.Contains(err.Error(), "1h0m0s") {
+		t.Errorf("Users.Get error = %v, want ErrRateLimited and ErrTooManyRequests naming the 1h wait", err)
+	}
+}
+
+func TestRoundTripDecidesALimitGoGithubHasAlreadySeen(t *testing.T) {
+	// go-github remembers a response's X-RateLimit-Remaining 0 and would refuse the next request
+	// itself, without the transport's wait or ErrRateLimited.
+	reset := strconv.FormatInt(time.Now().Add(30*time.Second).Unix(), 10)
+	for _, failFast := range []bool{false, true} {
+		t.Run("failFast="+strconv.FormatBool(failFast), func(t *testing.T) {
+			calls := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				calls++
+				if calls <= 2 {
+					w.Header().Set("X-RateLimit-Limit", "5000")
+					w.Header().Set("X-RateLimit-Remaining", "0")
+					w.Header().Set("X-RateLimit-Reset", reset)
+				}
+				if calls == 2 {
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = io.WriteString(w, primaryLimitBody)
+					return
+				}
+				_, _ = io.WriteString(w, `{"login":"octocat"}`)
+			}))
+			t.Cleanup(server.Close)
+			var slept []time.Duration
+			client, err := newClient("token", server.URL, &retryTransport{failFast: failFast, sleep: func(_ context.Context, d time.Duration) error {
+				slept = append(slept, d)
+				return nil
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := client.Users.Get(context.Background(), ""); err != nil {
+				t.Fatal(err)
+			}
+
+			_, _, err = client.Users.Get(context.Background(), "")
+			if failFast && (!errors.Is(err, ErrRateLimited) || calls != 2) {
+				t.Errorf("Users.Get = %v after %d calls, want ErrRateLimited from the second", err, calls)
+			}
+			if !failFast && (err != nil || calls != 3 || len(slept) != 1) {
+				t.Errorf("Users.Get = %v after %d calls and waits %v, want the reset waited out", err, calls, slept)
+			}
+		})
+	}
+}
+
+func TestRoundTripTokenTimeoutOmitsTheURL(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("request sent without a token")
+	}))
+	t.Cleanup(server.Close)
+	client, err := newClient("", server.URL, &retryTransport{token: func(context.Context) (string, error) {
+		return "", fmt.Errorf("mint installation token: %w", gerror.ErrTimeout)
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, _, err = client.Users.Get(context.Background(), "")
+	if !errors.Is(err, gerror.ErrTimeout) || strings.Contains(err.Error(), "/user") || strings.Contains(err.Error(), "127.0.0.1") {
+		t.Errorf("Users.Get error = %v, want ErrTimeout whose message omits the URL", err)
 	}
 }

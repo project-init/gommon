@@ -38,10 +38,15 @@ const (
 // through the transport waits with it: GitHub asks clients to stop sending while limited, and
 // counts concurrent requests toward its secondary limits.
 type retryTransport struct {
-	base    http.RoundTripper
-	token   string
+	base http.RoundTripper
+	// token returns the bearer token for each attempt, so a retry after a long wait can send a
+	// renewed one. Nil sends no Authorization header.
+	token   func(context.Context) (string, error)
 	timeout time.Duration
 	sleep   func(context.Context, time.Duration) error
+	// failFast returns ErrRateLimited for a rate limit instead of waiting it out, and so never
+	// holds other requests.
+	failFast bool
 
 	mu       sync.Mutex
 	resumeAt time.Time // when a rate limit lets requests go out again
@@ -70,16 +75,13 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 
-	// Clone so the bearer token is not written onto the caller's request.
-	// The clone shares GetBody, so a retry can still replay the body.
 	// A timeout redacts the outer request URL: net/http copies that URL into its error text.
-	attemptReq := req.Clone(req.Context())
-	if t.token != "" {
-		attemptReq.Header.Set("Authorization", "Bearer "+t.token)
-	}
-
 	var waited time.Time // the latest hold this request has already waited out
 	for attempt := 0; ; attempt++ {
+		// Clone each attempt, so neither the bearer token nor a header the base transport adds,
+		// as ghinstallation adds an Accept value, lands on the caller's request or piles up across
+		// attempts. The clone shares GetBody, so a retry can still replay the body.
+		attemptReq := req.Clone(req.Context())
 		if attempt > 0 {
 			if err := rewind(attemptReq); err != nil {
 				return nil, err
@@ -87,6 +89,16 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		if err := t.awaitHold(req.Context(), sleep, &waited); err != nil {
 			return nil, err
+		}
+		if t.token != nil {
+			token, err := t.token(req.Context())
+			if err != nil {
+				if errors.Is(err, gerror.ErrTimeout) {
+					redactRequestURL(req)
+				}
+				return nil, err
+			}
+			attemptReq.Header.Set("Authorization", "Bearer "+token)
 		}
 
 		response, err := attemptClient.Do(attemptReq)
@@ -102,12 +114,23 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 
 		retry, body, consumed, err := classify(response)
+		var delay time.Duration
+		var shared bool
+		if retry {
+			var limited bool
+			delay, shared, limited = retryWait(response, body, attempt)
+			if t.failFast && limited {
+				if !consumed {
+					discard(response)
+				}
+				return nil, rateLimited(response.StatusCode, delay)
+			}
+		}
 		retrying := retry && attempt < MaxRetries && canReplay(req)
 		if err != nil && !retrying {
 			return nil, err
 		}
 		if retrying {
-			delay, shared := retryWait(response, body, attempt)
 			if shared {
 				delay, waited = t.hold(delay)
 			}
@@ -202,29 +225,37 @@ func classify(response *http.Response) (retry bool, body []byte, consumed bool, 
 	return false, body, true, nil
 }
 
-// retryWait is how long to pause before the next attempt, and whether every request through the
-// transport pauses with it. Retry-After is a number of seconds. X-RateLimit-Reset is the Unix
-// time when a primary window with X-RateLimit-Remaining 0 opens again. Either of those waits is
-// capped at one hour. A secondary limit with neither signal backs off from one minute, doubling
-// up to 16 minutes. A 429 or 5xx with no signal at all backs off from one second, doubling up to
-// 16 seconds. A Retry-After holds every request. Otherwise a spent primary limit, marked by
-// X-RateLimit-Remaining 0, covers one resource such as search, so it holds only its own request,
-// as does a 5xx; a secondary limit or a 429 holds every request.
-func retryWait(response *http.Response, body []byte, attempt int) (time.Duration, bool) {
+// retryWait is how long to pause before the next attempt, whether every request through the
+// transport pauses with it, and whether GitHub is limiting the rate: a Retry-After, a spent
+// primary limit, a secondary limit, or a 429, whatever the status. Retry-After is a number of
+// seconds. X-RateLimit-Reset is the Unix time when a primary window with X-RateLimit-Remaining 0
+// opens again. Either of those waits is capped at one hour. A secondary limit with neither signal
+// backs off from one minute, doubling up to 16 minutes. A 429 or 5xx with no signal at all backs
+// off from one second, doubling up to 16 seconds. A Retry-After holds every request. Otherwise a
+// spent primary limit, marked by X-RateLimit-Remaining 0, covers one resource such as search, so
+// it holds only its own request, as does a 5xx; a secondary limit or a 429 holds every request.
+func retryWait(response *http.Response, body []byte, attempt int) (delay time.Duration, shared, limited bool) {
 	if delay := retryAfter(response.Header); delay > 0 {
-		return capWait(delay), true
+		return capWait(delay), true, true
 	}
 	remaining, reset, ok := rateLimit(response.Header)
 	primary := ok && remaining == 0
 	if delay := time.Until(reset); primary && delay > 0 {
-		return capWait(delay), false
+		return capWait(delay), false, true
 	}
 	secondary := secondaryLimit(body)
-	delay := backoff(attempt, serverBackoff, maxServerBackoff)
+	tooMany := response.StatusCode == http.StatusTooManyRequests
+	delay = backoff(attempt, serverBackoff, maxServerBackoff)
 	if secondary {
 		delay = backoff(attempt, secondaryBackoff, maxSecondaryBackoff)
 	}
-	return delay, !primary && (secondary || response.StatusCode == http.StatusTooManyRequests)
+	return delay, !primary && (secondary || tooMany), primary || secondary || tooMany
+}
+
+// rateLimited is the error a fail-fast transport returns for a rate limit, naming the wait it
+// skipped: GitHub's Retry-After or reset when it sent one, otherwise the client's backoff.
+func rateLimited(status int, wait time.Duration) error {
+	return fmt.Errorf("github answered %d, a rate limit; retry in %s: %w: %w", status, wait.Round(time.Second), ErrRateLimited, gerror.ErrTooManyRequests)
 }
 
 func capWait(delay time.Duration) time.Duration {
