@@ -1,7 +1,7 @@
 [tools]
 # Go
 go = "1.27.4"
-node = "26.13.1"
+node = "26.14.0"
 "github:golangci/golangci-lint" = "2.15.0"
 gotestsum = "1.13.0"
 
@@ -9,7 +9,7 @@ gotestsum = "1.13.0"
 "github:project-init/devex" = "v0.26.0"
 
 # Markdown
-oxfmt = "0.80.0"
+oxfmt = "0.81.0"
 
 [settings]
 experimental = true
