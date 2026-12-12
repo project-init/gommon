@@ -30,7 +30,7 @@ type IAMConfig struct {
 }
 
 // NewConnection Creates a connection pool to the database defined in the ConnectionConfig. If an IAMConfig is given,
-// then it is assumed to be using rds connect and the connection lifetime values will be overwritten.
+// then it is assumed to be using rds connect, and MaxConnLifetime and MaxConnIdleTime are capped at 14m (default 14m).
 func NewConnection(ctx context.Context, connectionConfig *ConnectionConfig, iamConfig *IAMConfig) (*pgxpool.Pool, error) {
 	connStr, err := connectionString(ctx, connectionConfig, iamConfig)
 	if err != nil {
@@ -74,9 +74,37 @@ func connectionString(ctx context.Context, connectionConfig *ConnectionConfig, i
 
 	maxConnections := 5
 	minConnections := 1
-	// Setting Max connection lifetime and idle time to 14m as the token we get from iam is good for only 15m
-	maxConnLifetime := "14m"
-	maxConnIdleTime := "14m"
+
+	var maxConnLifetime string
+	var maxConnIdleTime string
+
+	if connectionConfig.MaxConnLifetime != nil {
+		maxConnLifetimeInt64, err := time.ParseDuration(*connectionConfig.MaxConnLifetime)
+		if err != nil {
+			return "", fmt.Errorf("could not parse the MaxConnLifetime given: %w", err)
+		}
+		if iamConfig != nil && maxConnLifetimeInt64 >= 14*time.Minute {
+			maxConnLifetime = "14m"
+		} else {
+			maxConnLifetime = *connectionConfig.MaxConnLifetime
+		}
+	} else {
+		maxConnLifetime = "14m"
+	}
+
+	if connectionConfig.MaxConnIdleTime != nil {
+		maxConnIdleTimeInt64, err := time.ParseDuration(*connectionConfig.MaxConnIdleTime)
+		if err != nil {
+			return "", fmt.Errorf("could not parse the MaxConnIdleTime given: %w", err)
+		}
+		if iamConfig != nil && maxConnIdleTimeInt64 >= 14*time.Minute {
+			maxConnIdleTime = "14m"
+		} else {
+			maxConnIdleTime = *connectionConfig.MaxConnIdleTime
+		}
+	} else {
+		maxConnIdleTime = "14m"
+	}
 
 	password := connectionConfig.Password
 	sslMode := "disable"
@@ -94,13 +122,6 @@ func connectionString(ctx context.Context, connectionConfig *ConnectionConfig, i
 	}
 	if connectionConfig.MinConnections != nil && *connectionConfig.MinConnections > 0 {
 		minConnections = *connectionConfig.MinConnections
-	}
-	// If iamConfig is given, then do not override the default for connection lifetime and idle time.
-	if connectionConfig.MaxConnLifetime != nil && iamConfig == nil {
-		maxConnLifetime = *connectionConfig.MaxConnLifetime
-	}
-	if connectionConfig.MaxConnIdleTime != nil && iamConfig == nil {
-		maxConnIdleTime = *connectionConfig.MaxConnIdleTime
 	}
 
 	hostInfo := fmt.Sprintf("host=%s port=%s user=%s password=%s dbname=%s sslmode=%s", connectionConfig.Host, connectionConfig.Port, connectionConfig.User, password, connectionConfig.Database, sslMode)
