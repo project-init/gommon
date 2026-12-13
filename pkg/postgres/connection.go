@@ -75,8 +75,8 @@ func connectionString(ctx context.Context, connectionConfig *ConnectionConfig, i
 	maxConnections := 5
 	minConnections := 1
 
-	var maxConnLifetime string
-	var maxConnIdleTime string
+	maxConnLifetime := "14m"
+	maxConnIdleTime := "14m"
 
 	if connectionConfig.MaxConnLifetime != nil {
 		maxConnLifetimeInt64, err := time.ParseDuration(*connectionConfig.MaxConnLifetime)
@@ -88,8 +88,6 @@ func connectionString(ctx context.Context, connectionConfig *ConnectionConfig, i
 		} else {
 			maxConnLifetime = *connectionConfig.MaxConnLifetime
 		}
-	} else {
-		maxConnLifetime = "14m"
 	}
 
 	if connectionConfig.MaxConnIdleTime != nil {
@@ -102,8 +100,6 @@ func connectionString(ctx context.Context, connectionConfig *ConnectionConfig, i
 		} else {
 			maxConnIdleTime = *connectionConfig.MaxConnIdleTime
 		}
-	} else {
-		maxConnIdleTime = "14m"
 	}
 
 	password := connectionConfig.Password
