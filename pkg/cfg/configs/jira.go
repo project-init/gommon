@@ -7,12 +7,16 @@ import "time"
 // Without it the token is sent as a Bearer token, as Atlassian service-account tokens require on
 // https://api.atlassian.com/ex/jira/<cloudId>.
 //
-// Embed it, rather than naming the field, so the token is read from a flat Secrets Manager value
-// such as {"JIRA_READ_ONLY_API_KEY": "..."}. Usage would look similar to
+// Each field reads its own environment variable. The token is secret, so a deployment injects JIRA_API_KEY from a
+// secret store, as an ECS task definition's secrets do with
+// { name = "JIRA_API_KEY", valueFrom = "<secret-arn>:JIRA_API_KEY::" }, and it is left unsafe so MapAndRedact
+// redacts it. A Secrets Manager secret read through cfg.NewAWSSecretsManagerOption instead nests the values by Go
+// field name, as encoding/json matches them, such as {"jira": {"apiKey": "..."}} for the field below. Usage would look
+// similar to
 //
 //	type Config struct {
 //		// Jira
-//		configs.Jira `yaml:"jira" safe:"true"`
+//		Jira configs.Jira `yaml:"jira" safe:"true"`
 //	}
 //
 //	var (
