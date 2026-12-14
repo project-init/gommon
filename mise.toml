@@ -1,15 +1,15 @@
 [tools]
 # Go
-go = "1.27.4"
-node = "26.13.1"
-"github:golangci/golangci-lint" = "2.15.0"
+go = "1.27.5"
+node = "26.15.0"
+"github:golangci/golangci-lint" = "2.16.0"
 gotestsum = "1.13.0"
 
 # Internal
-"github:project-init/devex" = "v0.26.0"
+"github:project-init/devex" = "v0.33.0"
 
 # Markdown
-oxfmt = "0.80.0"
+oxfmt = "0.82.0"
 
 [settings]
 experimental = true
