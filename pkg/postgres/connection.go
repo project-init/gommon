@@ -35,7 +35,7 @@ const (
 )
 
 // NewConnection Creates a connection pool to the database defined in the ConnectionConfig. If an IAMConfig is given,
-// then it is assumed to be using rds connect, and MaxConnLifetime and MaxConnIdleTime are capped at 1h (default 1h).
+// then it is assumed to be using rds connect, and MaxConnLifetime and MaxConnIdleTime are capped at 1h (default 14m).
 func NewConnection(ctx context.Context, connectionConfig *ConnectionConfig, iamConfig *IAMConfig) (*pgxpool.Pool, error) {
 	connStr, err := connectionString(ctx, connectionConfig, iamConfig)
 	if err != nil {
@@ -81,33 +81,29 @@ func connectionString(ctx context.Context, connectionConfig *ConnectionConfig, i
 	minConnections := 1
 
 	maxConnLifetime := defaultPoolDuration
-	maxConnIdleTime := maxIAMPoolDuration
+	maxConnIdleTime := defaultPoolDuration
 
 	if connectionConfig.MaxConnLifetime != nil {
-		maxConnLifetimeInt64, err := time.ParseDuration(*connectionConfig.MaxConnLifetime)
+		lifetime, err := time.ParseDuration(*connectionConfig.MaxConnLifetime)
 		if err != nil {
 			return "", fmt.Errorf("could not parse the MaxConnLifetime given: %w", err)
 		}
-		defaultMaxConnLifetimeInt64, err := time.ParseDuration(maxConnLifetime)
-		if err != nil {
-			return "", fmt.Errorf("could not parse the default maxConnLifetime given: %w", err)
-		}
-		if iamConfig != nil && maxConnLifetimeInt64 > defaultMaxConnLifetimeInt64 {
-			maxConnLifetime = "14m"
+		if iamConfig != nil && lifetime > maxIAMPoolDuration {
+			maxConnLifetime = maxIAMPoolDuration.String()
 		} else {
 			maxConnLifetime = *connectionConfig.MaxConnLifetime
 		}
 	}
 
 	if connectionConfig.MaxConnIdleTime != nil {
-		maxConnIdleTimeInt64, err := time.ParseDuration(*connectionConfig.MaxConnIdleTime)
+		idleTime, err := time.ParseDuration(*connectionConfig.MaxConnIdleTime)
 		if err != nil {
 			return "", fmt.Errorf("could not parse the MaxConnIdleTime given: %w", err)
 		}
-		if iamConfig != nil && maxConnIdleTimeInt64 > maxConnIdleTime {
-			maxConnIdleTime = maxIAMPoolDuration
+		if iamConfig != nil && idleTime > maxIAMPoolDuration {
+			maxConnIdleTime = maxIAMPoolDuration.String()
 		} else {
-			maxConnIdleTime = maxConnIdleTimeInt64
+			maxConnIdleTime = *connectionConfig.MaxConnIdleTime
 		}
 	}
 
