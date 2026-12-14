@@ -27,11 +27,11 @@ func Test_connectionString_PoolDurations(t *testing.T) {
 	}{
 		{name: "unset with IAM defaults to 14m", value: nil, iam: iam, wantLifetime: "14m", wantIdleTime: "14m"},
 		{name: "unset without IAM defaults to 14m", value: nil, iam: nil, wantLifetime: "14m", wantIdleTime: "14m"},
-		{name: "under the cap with IAM is honored", value: new("5m"), iam: iam, wantLifetime: "5m", wantIdleTime: "5m"},
-		{name: "exactly 14m with IAM is honored", value: new("14m"), iam: iam, wantLifetime: "14m", wantIdleTime: "14m"},
-		{name: "just over 14m with IAM is capped", value: new("14m30s"), iam: iam, wantLifetime: "14m", wantIdleTime: "14m"},
-		{name: "well over 14m with IAM is capped", value: new("1h"), iam: iam, wantLifetime: "14m", wantIdleTime: "14m"},
-		{name: "over 14m without IAM is honored", value: new("1h"), iam: nil, wantLifetime: "1h", wantIdleTime: "1h"},
+		{name: "well under the cap with IAM is honored", value: new("5m"), iam: iam, wantLifetime: "5m", wantIdleTime: "5m"},
+		{name: "past the old 14m cap with IAM is honored", value: new("14m30s"), iam: iam, wantLifetime: "14m30s", wantIdleTime: "14m30s"},
+		{name: "exactly the 1h cap with IAM is honored", value: new("1h"), iam: iam, wantLifetime: "1h", wantIdleTime: "1h"},
+		{name: "over the 1h cap with IAM is capped", value: new("1h30m"), iam: iam, wantLifetime: "1h0m0s", wantIdleTime: "1h0m0s"},
+		{name: "over the 1h cap without IAM is honored", value: new("2h"), iam: nil, wantLifetime: "2h", wantIdleTime: "2h"},
 		{name: "non-minute units are accepted", value: new("90s"), iam: iam, wantLifetime: "90s", wantIdleTime: "90s"},
 		{name: "invalid duration is an error", value: new("bogus"), iam: iam, wantErr: true},
 	}

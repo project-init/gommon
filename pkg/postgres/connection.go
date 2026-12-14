@@ -29,8 +29,13 @@ type IAMConfig struct {
 	Region      string
 }
 
+const (
+	defaultPoolDuration = "14m"
+	maxIAMPoolDuration  = time.Hour
+)
+
 // NewConnection Creates a connection pool to the database defined in the ConnectionConfig. If an IAMConfig is given,
-// then it is assumed to be using rds connect, and MaxConnLifetime and MaxConnIdleTime are capped at 14m (default 14m).
+// then it is assumed to be using rds connect, and MaxConnLifetime and MaxConnIdleTime are capped at 1h (default 1h).
 func NewConnection(ctx context.Context, connectionConfig *ConnectionConfig, iamConfig *IAMConfig) (*pgxpool.Pool, error) {
 	connStr, err := connectionString(ctx, connectionConfig, iamConfig)
 	if err != nil {
@@ -75,15 +80,19 @@ func connectionString(ctx context.Context, connectionConfig *ConnectionConfig, i
 	maxConnections := 5
 	minConnections := 1
 
-	maxConnLifetime := "14m"
-	maxConnIdleTime := "14m"
+	maxConnLifetime := defaultPoolDuration
+	maxConnIdleTime := maxIAMPoolDuration
 
 	if connectionConfig.MaxConnLifetime != nil {
 		maxConnLifetimeInt64, err := time.ParseDuration(*connectionConfig.MaxConnLifetime)
 		if err != nil {
 			return "", fmt.Errorf("could not parse the MaxConnLifetime given: %w", err)
 		}
-		if iamConfig != nil && maxConnLifetimeInt64 >= 14*time.Minute {
+		defaultMaxConnLifetimeInt64, err := time.ParseDuration(maxConnLifetime)
+		if err != nil {
+			return "", fmt.Errorf("could not parse the default maxConnLifetime given: %w", err)
+		}
+		if iamConfig != nil && maxConnLifetimeInt64 > defaultMaxConnLifetimeInt64 {
 			maxConnLifetime = "14m"
 		} else {
 			maxConnLifetime = *connectionConfig.MaxConnLifetime
@@ -95,10 +104,10 @@ func connectionString(ctx context.Context, connectionConfig *ConnectionConfig, i
 		if err != nil {
 			return "", fmt.Errorf("could not parse the MaxConnIdleTime given: %w", err)
 		}
-		if iamConfig != nil && maxConnIdleTimeInt64 >= 14*time.Minute {
-			maxConnIdleTime = "14m"
+		if iamConfig != nil && maxConnIdleTimeInt64 > maxConnIdleTime {
+			maxConnIdleTime = maxIAMPoolDuration
 		} else {
-			maxConnIdleTime = *connectionConfig.MaxConnIdleTime
+			maxConnIdleTime = maxConnIdleTimeInt64
 		}
 	}
 
