@@ -15,27 +15,28 @@ import (
 
 func TestPutValueThenValueRoundTrips(t *testing.T) {
 	ctx := context.Background()
+	client := New()
 	name := "gommon-test-" + uuid.NewString()
-	_, err := client().CreateSecret(ctx, &secretsmanager.CreateSecretInput{
+	_, err := client.api.CreateSecret(ctx, &secretsmanager.CreateSecretInput{
 		Name:         aws.String(name),
 		SecretString: aws.String(`{"A":"old"}`),
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() {
-		_, _ = client().DeleteSecret(context.Background(), &secretsmanager.DeleteSecretInput{
+		_, _ = client.api.DeleteSecret(context.Background(), &secretsmanager.DeleteSecretInput{
 			SecretId:                   aws.String(name),
 			ForceDeleteWithoutRecovery: aws.Bool(true),
 		})
 	})
 
-	require.NoError(t, PutValue(ctx, name, `{"A":"new"}`))
-	got, err := Value(ctx, name)
+	require.NoError(t, client.PutValue(ctx, name, `{"A":"new"}`))
+	got, err := client.Value(ctx, name)
 	require.NoError(t, err)
 	assert.Equal(t, `{"A":"new"}`, got)
 }
 
 func TestValueOfAMissingSecretNamesIt(t *testing.T) {
-	_, err := Value(context.Background(), "gommon-test-missing-"+uuid.NewString())
+	_, err := New().Value(context.Background(), "gommon-test-missing-"+uuid.NewString())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "gommon-test-missing-")
 }
