@@ -10,7 +10,7 @@ services:
       - ./localstack:/etc/localstack/init/ready.d:ro
     environment:
       AWS_DEFAULT_REGION: us-east-1
-      SERVICES: events,sqs,s3,sts
+      SERVICES: events,sqs,s3,sts,secretsmanager
     healthcheck:
       test:
         - CMD-SHELL
