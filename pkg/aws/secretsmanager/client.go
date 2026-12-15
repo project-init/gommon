@@ -14,14 +14,23 @@ import (
 
 const defaultTimeout = 5 * time.Second
 
-// Value returns the current string value of the secret id names, by name or ARN, from gommon's AWS config. A secret
-// that has no value yet is an error, as is a binary one. The value is never part of an error. Each call waits at most
-// 5 seconds.
-func Value(ctx context.Context, id string) (string, error) {
+// Client reads and writes secrets' values. Build one with New and reuse it.
+type Client struct {
+	api *secretsmanager.Client
+}
+
+// New builds a client from gommon's AWS config.
+func New() *Client {
+	return &Client{api: secretsmanager.NewFromConfig(gaws.GetConfig())}
+}
+
+// Value returns the current string value of the secret id names, by name or ARN. A secret that has no value yet is an
+// error, as is a binary one. The value is never part of an error. Each call waits at most 5 seconds.
+func (c *Client) Value(ctx context.Context, id string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, defaultTimeout)
 	defer cancel()
 
-	out, err := client().GetSecretValue(ctx, &secretsmanager.GetSecretValueInput{SecretId: aws.String(id)})
+	out, err := c.api.GetSecretValue(ctx, &secretsmanager.GetSecretValueInput{SecretId: aws.String(id)})
 	if err != nil {
 		return "", fmt.Errorf("reading secret %s: %w", id, err)
 	}
@@ -34,11 +43,11 @@ func Value(ctx context.Context, id string) (string, error) {
 // PutValue makes value the current string value of the secret id names, by name or ARN. The secret must exist; the
 // previous value stays as its AWSPREVIOUS version. The value is never part of an error. Each call waits at most
 // 5 seconds.
-func PutValue(ctx context.Context, id, value string) error {
+func (c *Client) PutValue(ctx context.Context, id, value string) error {
 	ctx, cancel := context.WithTimeout(ctx, defaultTimeout)
 	defer cancel()
 
-	_, err := client().PutSecretValue(ctx, &secretsmanager.PutSecretValueInput{
+	_, err := c.api.PutSecretValue(ctx, &secretsmanager.PutSecretValueInput{
 		SecretId:     aws.String(id),
 		SecretString: aws.String(value),
 	})
@@ -46,8 +55,4 @@ func PutValue(ctx context.Context, id, value string) error {
 		return fmt.Errorf("writing secret %s: %w", id, err)
 	}
 	return nil
-}
-
-func client() *secretsmanager.Client {
-	return secretsmanager.NewFromConfig(gaws.GetConfig())
 }
