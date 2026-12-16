@@ -19,10 +19,11 @@ type ConnectionConfig struct {
 	Database string
 	Password string
 
-	MaxConnections  *int
-	MinConnections  *int
-	MaxConnLifetime *string
-	MaxConnIdleTime *string
+	MaxConnections        *int
+	MinConnections        *int
+	MaxConnLifetime       *string
+	MaxConnIdleTime       *string
+	MaxConnLifetimeJitter *string
 }
 type IAMConfig struct {
 	Credentials aws.CredentialsProvider
@@ -35,7 +36,8 @@ const (
 )
 
 // NewConnection Creates a connection pool to the database defined in the ConnectionConfig. If an IAMConfig is given,
-// then it is assumed to be using rds connect, and MaxConnLifetime and MaxConnIdleTime are capped at 1h (default 14m).
+// then it is assumed to be using rds connect, and MaxConnLifetime and MaxConnIdleTime are capped at 1h (default 14m),
+// and MaxConnLifetimeJitter is capped so that MaxConnLifetime + MaxConnLifetimeJitter stays within 1h.
 func NewConnection(ctx context.Context, connectionConfig *ConnectionConfig, iamConfig *IAMConfig) (*pgxpool.Pool, error) {
 	connStr, err := connectionString(ctx, connectionConfig, iamConfig)
 	if err != nil {
@@ -95,6 +97,26 @@ func connectionString(ctx context.Context, connectionConfig *ConnectionConfig, i
 		}
 	}
 
+	maxConnLifetimeJitter := "0s"
+	if connectionConfig.MaxConnLifetimeJitter != nil {
+		jitter, err := time.ParseDuration(*connectionConfig.MaxConnLifetimeJitter)
+		if err != nil {
+			return "", fmt.Errorf("could not parse the MaxConnLifetimeJitter given: %w", err)
+		}
+		if jitter < 0 {
+			return "", fmt.Errorf("%w: MaxConnLifetimeJitter must not be negative", gerror.ErrPreconditionFailed)
+		}
+		if iamConfig != nil {
+			// Keep lifetime + jitter within the IAM cap.
+			lifetime, err := time.ParseDuration(maxConnLifetime)
+			if err != nil {
+				return "", fmt.Errorf("could not parse the MaxConnLifetime given: %w", err)
+			}
+			jitter = min(jitter, max(maxIAMPoolDuration-lifetime, 0))
+		}
+		maxConnLifetimeJitter = jitter.String()
+	}
+
 	if connectionConfig.MaxConnIdleTime != nil {
 		idleTime, err := time.ParseDuration(*connectionConfig.MaxConnIdleTime)
 		if err != nil {
@@ -126,7 +148,7 @@ func connectionString(ctx context.Context, connectionConfig *ConnectionConfig, i
 	}
 
 	hostInfo := fmt.Sprintf("host=%s port=%s user=%s password=%s dbname=%s sslmode=%s", connectionConfig.Host, connectionConfig.Port, connectionConfig.User, password, connectionConfig.Database, sslMode)
-	connectionInfo := fmt.Sprintf("pool_max_conns=%d pool_min_conns=%d pool_max_conn_lifetime=%s pool_max_conn_idle_time=%s", maxConnections, minConnections, maxConnLifetime, maxConnIdleTime)
+	connectionInfo := fmt.Sprintf("pool_max_conns=%d pool_min_conns=%d pool_max_conn_lifetime=%s pool_max_conn_lifetime_jitter=%s pool_max_conn_idle_time=%s", maxConnections, minConnections, maxConnLifetime, maxConnLifetimeJitter, maxConnIdleTime)
 	return fmt.Sprintf("%s %s", hostInfo, connectionInfo), nil
 }
 
