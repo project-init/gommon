@@ -19,12 +19,10 @@ type ConnectionConfig struct {
 	Database string
 	Password string
 
-	MaxConnections  *int
-	MinConnections  *int
-	MaxConnLifetime *string
-	MaxConnIdleTime *string
-	// MaxConnLifetimeJitter adds a random duration in [0, jitter) to each connection's MaxConnLifetime so that
-	// connections (across pods) do not all expire at the same time. Unset means no jitter.
+	MaxConnections        *int
+	MinConnections        *int
+	MaxConnLifetime       *string
+	MaxConnIdleTime       *string
 	MaxConnLifetimeJitter *string
 }
 type IAMConfig struct {
