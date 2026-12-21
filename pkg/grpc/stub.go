@@ -16,19 +16,44 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+// GetStubHash returns the md5 of the canonicalized JSON request body.
 func GetStubHash(jsonBytes []byte) (string, error) {
+	return GetStubHashWithHeaders(jsonBytes, nil)
+}
+
+// GetStubHashWithHeaders returns the md5 of the canonicalized JSON request body together with the given headers.
+// Header keys are lowercased (matching gRPC metadata) and empty headers are skipped. When no headers remain, the
+// result is identical to GetStubHash, so existing fixtures keep their hashes.
+func GetStubHashWithHeaders(jsonBytes []byte, headers map[string][]string) (string, error) {
 	data := map[string]any{}
 	if err := json.Unmarshal(jsonBytes, &data); err != nil {
 		return "", fmt.Errorf("%w: failed to unmarshal stub", err)
 	}
 
-	jsonBytes, err := json.Marshal(data)
+	var toHash any = data
+	if normalized := normalizeHeaders(headers); len(normalized) > 0 {
+		toHash = map[string]any{"request": data, "headers": normalized}
+	}
+
+	jsonBytes, err := json.Marshal(toHash)
 	if err != nil {
 		return "", fmt.Errorf("%w: failed to marshal sorted json", err)
 	}
 
 	hashBytes := md5.Sum(jsonBytes)
 	return hex.EncodeToString(hashBytes[:]), nil
+}
+
+func normalizeHeaders(headers map[string][]string) map[string][]string {
+	normalized := map[string][]string{}
+	for key, values := range headers {
+		if len(values) == 0 {
+			continue
+		}
+		key = strings.ToLower(key)
+		normalized[key] = append(normalized[key], values...)
+	}
+	return normalized
 }
 
 // Deprecated: Prefer WriteStubFile, which accepts a *status.Status (carrying code, message, and rich error details)
@@ -106,6 +131,19 @@ func WriteStubFile(
 	st *status.Status,
 	requestDirectory string,
 ) error {
+	return WriteStubFileWithHeaders(requestMessage, responseMessage, st, nil, requestDirectory)
+}
+
+// WriteStubFileWithHeaders behaves like WriteStubFile, but the fixture's file name is also keyed on headers (see
+// GetStubHashWithHeaders). Pass only the headers the Middleware was configured with via WithHeaderKeys, or the
+// hashes will not match. Header values are not written into the fixture.
+func WriteStubFileWithHeaders(
+	requestMessage proto.Message,
+	responseMessage proto.Message,
+	st *status.Status,
+	headers map[string][]string,
+	requestDirectory string,
+) error {
 	if requestMessage == nil {
 		return fmt.Errorf("requestMessage must not be nil")
 	}
@@ -115,7 +153,7 @@ func WriteStubFile(
 		return fmt.Errorf("%w: failed to marshal request", err)
 	}
 
-	hash, err := GetStubHash(requestBytes)
+	hash, err := GetStubHashWithHeaders(requestBytes, headers)
 	if err != nil {
 		return fmt.Errorf("%w: failed to get stub hash", err)
 	}

@@ -15,6 +15,7 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -25,6 +26,7 @@ type Middleware struct {
 	methodsToProtos     map[string]func() proto.Message
 	methodToErrorProtos map[string][]func() proto.Message
 	dataDir             string
+	headerKeys          []string
 }
 
 func NewMiddleware(methodsToProtos map[string]func() proto.Message, dataDir string) *Middleware {
@@ -51,6 +53,15 @@ func NewMiddlewareWithErrorProtos(methodsToProtos map[string]func() proto.Messag
 	}
 }
 
+// WithHeaderKeys makes Stubbed() include the named incoming metadata headers (e.g. "authorization") in the stub
+// hash, alongside the request body. Keys are case-insensitive. Headers absent from a request are ignored, so with no
+// keys configured, or none present, the hash is the same as the body-only hash. Fixtures for these requests must be
+// written with WriteStubFileWithHeaders.
+func (m *Middleware) WithHeaderKeys(keys ...string) *Middleware {
+	m.headerKeys = append(m.headerKeys, keys...)
+	return m
+}
+
 func (m *Middleware) Stubbed() grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		jsonReq, err := protojson.MarshalOptions{EmitUnpopulated: true}.Marshal(req.(proto.Message))
@@ -58,7 +69,7 @@ func (m *Middleware) Stubbed() grpc.UnaryServerInterceptor {
 			return nil, status.Error(codes.Internal, "failed to marshal json request")
 		}
 
-		hash, err := GetStubHash(jsonReq)
+		hash, err := GetStubHashWithHeaders(jsonReq, m.requestHeaders(ctx))
 		if err != nil {
 			return nil, status.Error(codes.Internal, "unable to hash json request")
 		}
@@ -81,6 +92,25 @@ func (m *Middleware) Stubbed() grpc.UnaryServerInterceptor {
 
 		return protoResponse, protoError
 	}
+}
+
+// requestHeaders returns the configured headers present on the incoming request.
+func (m *Middleware) requestHeaders(ctx context.Context) map[string][]string {
+	if len(m.headerKeys) == 0 {
+		return nil
+	}
+	md, ok := metadata.FromIncomingContext(ctx)
+	if !ok {
+		return nil
+	}
+	headers := map[string][]string{}
+	for _, key := range m.headerKeys {
+		key = strings.ToLower(key)
+		if values := md.Get(key); len(values) > 0 {
+			headers[key] = values
+		}
+	}
+	return headers
 }
 
 func (m *Middleware) responseFromFile(hashPath string, fullMethod string, protoFunc proto.Message) (proto.Message, error, error) {
