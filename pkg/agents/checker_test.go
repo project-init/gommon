@@ -7,11 +7,15 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-const goodKey = "sk-good-key"
+const (
+	goodKey       = "sk-good-key"
+	goodAccessKey = "AKIAGOOD"
+)
 
 // fakeProviders answers each provider's calls as the provider documents them: the good key is accepted, the model
 // "known" exists, and a refused key gets the provider's own refusal, quoting the key as some providers do.
@@ -21,6 +25,12 @@ func fakeProviders(t *testing.T) *Checker {
 		provider, path, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 		path = "/" + path
 		key := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		// A signed Bedrock call is good when it is signed with the good access key for Bedrock in us-east-1.
+		if strings.HasPrefix(key, "AWS4-HMAC-SHA256 ") {
+			if strings.Contains(key, "Credential="+goodAccessKey+"/") && strings.Contains(key, "/us-east-1/bedrock/aws4_request") {
+				key = goodKey
+			}
+		}
 		switch provider {
 		case Anthropic:
 			key = r.Header.Get("x-api-key")
@@ -71,6 +81,22 @@ func TestCheckModelOnEveryProvider(t *testing.T) {
 		require.ErrorIs(t, err, ErrKeyRefused, provider)
 		assert.NotContains(t, err.Error(), "sk-bad-key", "%s: an error never quotes the key", provider)
 	}
+}
+
+// TestCheckModelSignsBedrockWithAWSCredentials checks that Bedrock with no key is checked with AWS credentials, signed
+// for Bedrock in the credential's region, and that a refused signature is a refused key.
+func TestCheckModelSignsBedrockWithAWSCredentials(t *testing.T) {
+	t.Parallel()
+	checker := fakeProviders(t)
+	ctx := context.Background()
+	signedAs := func(accessKey string) Credential {
+		return Credential{Region: "us-east-1", AWS: credentials.NewStaticCredentialsProvider(accessKey, "secret", "token")}
+	}
+
+	assert.NoError(t, checker.CheckModel(ctx, AmazonBedrock, signedAs(goodAccessKey), "known"))
+	assert.ErrorIs(t, checker.CheckModel(ctx, AmazonBedrock, signedAs(goodAccessKey), "missing"), ErrModelNotFound)
+	assert.ErrorIs(t, checker.CheckModel(ctx, AmazonBedrock, signedAs("AKIABAD"), "known"), ErrKeyRefused)
+	assert.Error(t, checker.CheckModel(ctx, OpenAI, signedAs(goodAccessKey), "known"), "only Bedrock is signed")
 }
 
 func TestCheckModelRefusesWhatItCannotCheck(t *testing.T) {
