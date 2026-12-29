@@ -1,0 +1,9 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+reviews:
+  auto_review:
+    # Review each pull request once. Comment "@coderabbitai review" for another review.
+    auto_incremental_review: false
+knowledge_base:
+  learnings:
+    # Use only what CodeRabbit learned in this repository.
+    scope: local
