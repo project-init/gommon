@@ -125,6 +125,7 @@ func (b *cancelOnClose) Close() error {
 type s3API interface {
 	GetObject(ctx context.Context, params *sdks3.GetObjectInput, optFns ...func(*sdks3.Options)) (*sdks3.GetObjectOutput, error)
 	PutObject(ctx context.Context, params *sdks3.PutObjectInput, optFns ...func(*sdks3.Options)) (*sdks3.PutObjectOutput, error)
+	DeleteObject(ctx context.Context, params *sdks3.DeleteObjectInput, optFns ...func(*sdks3.Options)) (*sdks3.DeleteObjectOutput, error)
 	ListObjectsV2(ctx context.Context, params *sdks3.ListObjectsV2Input, optFns ...func(*sdks3.Options)) (*sdks3.ListObjectsV2Output, error)
 	HeadObject(ctx context.Context, params *sdks3.HeadObjectInput, optFns ...func(*sdks3.Options)) (*sdks3.HeadObjectOutput, error)
 	HeadBucket(ctx context.Context, params *sdks3.HeadBucketInput, optFns ...func(*sdks3.Options)) (*sdks3.HeadBucketOutput, error)
@@ -394,6 +395,24 @@ func (c *Client) Put(ctx context.Context, key string, body io.Reader, contentTyp
 		return nil, fmt.Errorf("put object %s: empty response", key)
 	}
 	return &PutResult{ETag: aws.ToString(output.ETag)}, nil
+}
+
+// Delete removes the object at key. Deleting a missing key is not an error, as S3 does not report one.
+func (c *Client) Delete(ctx context.Context, key string) error {
+	if key == "" {
+		return fmt.Errorf("%w: key is required", gerror.ErrBadRequest)
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+
+	if _, err := c.api.DeleteObject(ctx, &sdks3.DeleteObjectInput{
+		Bucket: aws.String(c.bucket),
+		Key:    aws.String(key),
+	}); err != nil {
+		return fmt.Errorf("%w: delete object %s", err, key)
+	}
+	return nil
 }
 
 // List returns one page of objects under prefix. An empty prefix lists the bucket.
