@@ -30,6 +30,9 @@ type sreMiddleware struct {
 
 // HttpMiddleware returns a new Middleware handler with prometheus metrics, and tracing. It expects a chi router: the
 // path label holds the matched chi route pattern, such as /users/{id}, or "unmatched" when no route matched.
+//
+// Install it with the router's Use, as r.Use(HttpMiddleware(name)). Wrapping a whole router, as in
+// HttpMiddleware(name)(router), runs it before routing, so every request is labeled "unmatched".
 func HttpMiddleware(appName string) func(next http.Handler) http.Handler {
 	var m sreMiddleware
 

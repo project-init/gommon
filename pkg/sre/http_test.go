@@ -16,6 +16,18 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
+// isolate gives the test its own Prometheus registry, so each test can register its middleware, and restores the
+// defaults when it ends.
+func isolate(t *testing.T) {
+	t.Helper()
+	reg := prometheus.NewRegistry()
+	oldRegisterer, oldGatherer := prometheus.DefaultRegisterer, prometheus.DefaultGatherer
+	prometheus.DefaultRegisterer, prometheus.DefaultGatherer = reg, reg
+	t.Cleanup(func() {
+		prometheus.DefaultRegisterer, prometheus.DefaultGatherer = oldRegisterer, oldGatherer
+	})
+}
+
 // requestCount returns the http_requests_total value for one series of service, or 0 when it does not exist.
 func requestCount(t *testing.T, service, code, path string) float64 {
 	t.Helper()
@@ -53,6 +65,7 @@ func serve(t *testing.T, router http.Handler, req *http.Request) {
 }
 
 func TestRouteLabelUsesPattern(t *testing.T) {
+	isolate(t)
 	const service = "route-label"
 	r := chi.NewRouter()
 	r.Use(HttpMiddleware(service))
@@ -66,6 +79,7 @@ func TestRouteLabelUsesPattern(t *testing.T) {
 }
 
 func TestMountedSubrouterUsesFullPattern(t *testing.T) {
+	isolate(t)
 	const service = "mounted-route"
 	sub := chi.NewRouter()
 	sub.Get("/users/{id}", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
@@ -79,6 +93,7 @@ func TestMountedSubrouterUsesFullPattern(t *testing.T) {
 }
 
 func TestUnmatchedRoute(t *testing.T) {
+	isolate(t)
 	const service = "unmatched-route"
 	r := chi.NewRouter()
 	r.Use(HttpMiddleware(service))
@@ -90,6 +105,7 @@ func TestUnmatchedRoute(t *testing.T) {
 }
 
 func TestHandlerThatWritesNothingIsOK(t *testing.T) {
+	isolate(t)
 	const service = "no-write"
 	r := chi.NewRouter()
 	r.Use(HttpMiddleware(service))
@@ -101,6 +117,12 @@ func TestHandlerThatWritesNothingIsOK(t *testing.T) {
 }
 
 func TestTraceparentContinuesOneServerSpan(t *testing.T) {
+	isolate(t)
+	prevProvider, prevPropagator := otel.GetTracerProvider(), otel.GetTextMapPropagator()
+	t.Cleanup(func() {
+		otel.SetTracerProvider(prevProvider)
+		otel.SetTextMapPropagator(prevPropagator)
+	})
 	recorder := tracetest.NewSpanRecorder()
 	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder)))
 	otel.SetTextMapPropagator(propagation.TraceContext{})
@@ -119,6 +141,8 @@ func TestTraceparentContinuesOneServerSpan(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/traced", nil)
 	req.Header.Set("traceparent", "00-"+traceID+"-"+parentID+"-01")
 	serve(t, r, req)
+
+	require.Len(t, recorder.Ended(), 2)
 
 	var server, child sdktrace.ReadOnlySpan
 	servers := 0
