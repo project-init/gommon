@@ -151,6 +151,19 @@ func TestHeadReturnsMetadataWithoutBody(t *testing.T) {
 	require.ErrorIs(t, err, gerror.ErrNotFound)
 }
 
+func TestDeleteRemovesObjectAndIgnoresMissingKey(t *testing.T) {
+	client, ctx := localClient(t)
+
+	key := "delete/" + uuid.NewString()
+	put(t, ctx, client, key, []byte("record"))
+
+	require.NoError(t, client.Delete(ctx, key))
+	_, err := client.Head(ctx, key)
+	require.ErrorIs(t, err, gerror.ErrNotFound)
+
+	require.NoError(t, client.Delete(ctx, key), "deleting a missing key succeeds")
+}
+
 func TestPutMetadataRoundTrip(t *testing.T) {
 	client, ctx := localClient(t)
 

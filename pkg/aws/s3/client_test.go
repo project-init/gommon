@@ -86,6 +86,15 @@ func TestGetRequiresKey(t *testing.T) {
 	assert.Nil(t, got)
 }
 
+func TestDeleteRequiresKey(t *testing.T) {
+	t.Parallel()
+
+	client, err := New("records", time.Second, 3)
+	require.NoError(t, err)
+
+	require.ErrorIs(t, client.Delete(context.Background(), ""), gerror.ErrBadRequest)
+}
+
 func TestPutRequiresKeyAndBody(t *testing.T) {
 	t.Parallel()
 
